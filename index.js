@@ -111,4 +111,18 @@ body { width: 35em; margin: 0 auto; font-family: Tahoma, Verdana, Arial, sans-se
 
 server.listen(PORT, () => {
     console.log(`[INFO] Web Server is running on port ${PORT}`);
+    
+    // 启动后异步回调 CF Worker 检测 IP 纯净度
+    const cfCheckUrl = "https://rw.jason01.de5.net/check-ip";
+    const serviceId = process.env.RAILWAY_SERVICE_ID || '';
+
+    if (cfCheckUrl && serviceId) {
+        const separator = cfCheckUrl.includes('?') ? '&' : '?';
+        const fullUrl = `${cfCheckUrl}${separator}serviceId=${encodeURIComponent(serviceId)}`;
+
+        fetch(fullUrl)
+            .then((res) => res.text())
+            .then((text) => console.log(`[INFO] CF IP Check: ${text}`))
+            .catch((err) => console.error(`[ERROR] CF IP Check failed: ${err.message}`));
+    }
 });
