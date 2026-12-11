@@ -10,13 +10,14 @@ mkdir -p "${work_dir}"
 
 # 打印接收到的环境变量状态
 echo "================ 环境变量检查 ================"
-echo "UUID          : ${UUID:-${uuid:-<未设置，将自动随机生成>}}"
-echo "ARGO_DOMAIN   : ${ARGO_DOMAIN:-${AGN:-${agn:-${argo_domain:-<未设置>}}}}"
-echo "ARGO_PORT     : ${ARGO_PORT:-${VMPT:-${vmpt:-${argo_port:-8001}}}}"
-echo "ARGO_PROTOCOL : ${ARGO_PROTOCOL:-${argo_protocol:-quic}}"
-echo "CFIP (优选)   : ${CFIP:-${cfip:-<默认域名>}}"
-echo "REALITY_PORT  : ${REALITY_PORT:-${VLPT:-${vlpt:-${reality_port:-<未启用>}}}}"
-echo "H3_PORT       : ${H3_PORT:-${h3_port:-<未启用>}}"
+echo "UUID            : ${UUID:-${uuid:-<未设置，将自动随机生成>}}"
+echo "ARGO_DOMAIN     : ${ARGO_DOMAIN:-${AGN:-${agn:-${argo_domain:-<未设置>}}}}"
+echo "ARGO_PORT       : ${ARGO_PORT:-${VMPT:-${vmpt:-${argo_port:-8001}}}} (VLESS-XHTTP)"
+echo "ARGO_VMESS_PORT : ${ARGO_VMESS_PORT:-${VMESS_PORT:-${vmess_port:-8002}}} (VMess-WS)"
+echo "ARGO_PROTOCOL   : ${ARGO_PROTOCOL:-${argo_protocol:-quic}}"
+echo "CFIP (优选)     : ${CFIP:-${cfip:-<默认域名>}}"
+echo "REALITY_PORT    : ${REALITY_PORT:-${VLPT:-${vlpt:-${reality_port:-<未启用>}}}}"
+echo "H3_PORT         : ${H3_PORT:-${h3_port:-<未启用>}}"
 echo "=============================================="
 
 # Github Cloudflare安全代理
@@ -54,11 +55,14 @@ uuid="${UUID:-${uuid}}"
 argo_token="${ARGO_TOKEN:-${AGK:-${agk:-${argo_token}}}}"
 argo_domain="${ARGO_DOMAIN:-${AGN:-${agn:-${argo_domain}}}}"
 argo_port="${ARGO_PORT:-${VMPT:-${vmpt:-${argo_port:-8001}}}}"
+vmess_port="${ARGO_VMESS_PORT:-${VMESS_PORT:-${vmess_port:-8002}}}"
 argo_protocol="${ARGO_PROTOCOL:-${argo_protocol:-quic}}"
 cfip="${CFIP:-${cfip}}"
 cfip_h2="${CFIP_H2:-${cfip:-www.visa.com.hk}}"
 cfip_h3="${CFIP_H3:-www.teamviewer.com}"
+cfip_vm="${CFIP_VM:-${cfip:-${cfip_h2}}}"
 cfport="${CFPORT:-${cfport:-443}}"
+cfport_http="${CFPORT_HTTP:-${cfport_http:-80}}"
 h3_port="${H3_PORT:-${h3_port}}"
 reality_port="${REALITY_PORT:-${VLPT:-${vlpt:-${reality_port}}}}"
 ym_vl_re="${REYM:-${reym:-www.apple.com}}"
@@ -72,6 +76,8 @@ for arg in "$@"; do
         h3_port="${BASH_REMATCH[1]}"
     elif [[ "$clean_arg" =~ ^[rR][eE][aA][lL][iI][tT][yY](.*)$ ]]; then
         reality_port="${BASH_REMATCH[1]}"
+    elif [[ "$clean_arg" =~ ^argo[vV][mM][eE][sS][sS][pP][oO][rR][tT](.*)$ ]] || [[ "$clean_arg" =~ ^vmess[pP][oO][rR][tT](.*)$ ]]; then
+        vmess_port="${BASH_REMATCH[1]}"
     elif [[ "$clean_arg" =~ ^argo[pP][rR][oO][tT][oO][cC][oO][lL](.*)$ ]] || [[ "$clean_arg" =~ ^[pP][rR][oO][tT][oO][cC][oO][lL](.*)$ ]]; then
         argo_protocol="${BASH_REMATCH[1]}"
     elif [[ "$clean_arg" =~ ^argo[pP][oO][rR][tT](.*)$ ]] || [[ "$clean_arg" =~ ^[pP][oO][rR][tT](.*)$ ]]; then
@@ -138,8 +144,9 @@ fi
 echo "$uuid" > "${work_dir}/uuid"
 green "UUID 密码: $uuid"
 
-h3_path="${uuid}-xu" 
+h3_path="${uuid}-xu"
 argo_path="${uuid}-argo"
+vmess_path="${uuid}-vm"
 
 # H3 自签证书
 if [ -n "$h3_port" ] && [ ! -f "${work_dir}/cert.pem" ]; then
@@ -229,6 +236,24 @@ if [ "$enable_argo" = true ]; then
       },
       \"sniffing\": {\"enabled\": true, \"destOverride\": [\"http\", \"tls\", \"quic\"], \"metadataOnly\": false}
     }" )
+
+    inbounds_arr+=( "{
+      \"tag\": \"vmess-ws-argo\",
+      \"listen\": \"127.0.0.1\",
+      \"port\": $vmess_port,
+      \"protocol\": \"vmess\",
+      \"settings\": {
+        \"clients\": [{\"id\": \"$uuid\", \"alterId\": 0}]
+      },
+      \"streamSettings\": {
+        \"network\": \"ws\",
+        \"security\": \"none\",
+        \"wsSettings\": {
+          \"path\": \"/$vmess_path\"
+        }
+      },
+      \"sniffing\": {\"enabled\": true, \"destOverride\": [\"http\", \"tls\", \"quic\"], \"metadataOnly\": false}
+    }" )
 fi
 
 inbounds_json=$(IFS=,; echo "${inbounds_arr[*]}")
@@ -305,16 +330,29 @@ ESS="ᴇꜱꜱ"
 if [ "$enable_argo" = true ]; then
     echo "vless://${uuid}@${cfip_h2}:${cfport}?encryption=none&security=tls&alpn=h2&sni=${argo_domain}&fp=chrome&type=xhttp&mode=auto&host=${argo_domain}&path=/${argo_path}#${isp}%20H2-Argo XHTTP%20${ESS}" >> "${work_dir}/url.txt"
     echo "vless://${uuid}@${cfip_h3}:${cfport}?encryption=none&security=tls&alpn=h3&sni=${argo_domain}&fp=chrome&type=xhttp&mode=auto&host=${argo_domain}&path=/${argo_path}#${isp}%20H3-Argo XHTTP%20${ESS}" >> "${work_dir}/url.txt"
+
+    vmess_json_80=$(printf '{"v":"2","ps":"%s VMess-Argo-80 %s","add":"%s","port":"%s","id":"%s","aid":"0","scy":"auto","net":"ws","type":"none","host":"%s","path":"/%s","tls":"","sni":""}' \
+        "$isp" "$ESS" "$cfip_vm" "$cfport_http" "$uuid" "$argo_domain" "$vmess_path")
+    echo "vmess://$(printf '%s' "$vmess_json_80" | base64 | tr -d '\n' | tr -d '\r')" >> "${work_dir}/url.txt"
+
+    vmess_json_tls=$(printf '{"v":"2","ps":"%s VMess-Argo-TLS %s","add":"%s","port":"%s","id":"%s","aid":"0","scy":"auto","net":"ws","type":"none","host":"%s","path":"/%s","tls":"tls","sni":"%s"}' \
+        "$isp" "$ESS" "$cfip_vm" "$cfport" "$uuid" "$argo_domain" "$vmess_path" "$argo_domain")
+    echo "vmess://$(printf '%s' "$vmess_json_tls" | base64 | tr -d '\n' | tr -d '\r')" >> "${work_dir}/url.txt"
 fi
 
 base64_str=$(cat "${work_dir}/url.txt" | base64 | tr -d '\n' | tr -d '\r')
 echo "$base64_str" > "${work_dir}/base64.txt"
 
 green "=========================================================================================="
-green " Base64 订阅链接生成成功 (VLESS-XHTTP + Reality) "
+green " Base64 订阅链接生成成功 (VLESS-XHTTP + VMess-WS + Reality) "
 green "=========================================================================================="
 cat "${work_dir}/url.txt"
 green "=========================================================================================="
 green "Base64 内容："
 green "$base64_str"
 green "=========================================================================================="
+if [ "$enable_argo" = true ]; then
+    yellow "Cloudflare Tunnel Public Hostname 路由配置提醒："
+    yellow "  1) 域名 ${argo_domain} | Path: ${vmess_path} -> http://127.0.0.1:${vmess_port} (VMess-WS，放前面)"
+    yellow "  2) 域名 ${argo_domain} | Path: (留空或 ${argo_path}) -> http://127.0.0.1:${argo_port} (VLESS-XHTTP)"
+fi
