@@ -14,4 +14,9 @@ services:
       - CFIP_H3=${CFIP_H3:-www.teamviewer.com}
       - REALITY_PORT=${REALITY_PORT}
       - H3_PORT=${H3_PORT}
+      - MONITOR_SERVER=${MONITOR_SERVER}
+      - MONITOR_TOKEN=${MONITOR_TOKEN}
+      - MONITOR_INTERVAL=${MONITOR_INTERVAL:-1}
+      - MONITOR_IFACE=${MONITOR_IFACE}
+      - MONITOR_INSECURE=${MONITOR_INSECURE}
     restart: unless-stopped
