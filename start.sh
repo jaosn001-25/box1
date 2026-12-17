@@ -18,7 +18,6 @@ echo "ARGO_PROTOCOL   : ${ARGO_PROTOCOL:-${argo_protocol:-quic}}"
 echo "CFIP (优选)     : ${CFIP:-${cfip:-<默认域名>}}"
 echo "REALITY_PORT    : ${REALITY_PORT:-${VLPT:-${vlpt:-${reality_port:-<未启用>}}}}"
 echo "H3_PORT         : ${H3_PORT:-${h3_port:-<未启用>}}"
-echo "MONITOR_SERVER  : ${MONITOR_SERVER:-<未启用>}"
 echo "=============================================="
 
 # Github Cloudflare安全代理
@@ -67,11 +66,6 @@ cfport_http="${CFPORT_HTTP:-${cfport_http:-80}}"
 h3_port="${H3_PORT:-${h3_port}}"
 reality_port="${REALITY_PORT:-${VLPT:-${vlpt:-${reality_port}}}}"
 ym_vl_re="${REYM:-${reym:-www.apple.com}}"
-monitor_server="${MONITOR_SERVER:-}"
-monitor_token="${MONITOR_TOKEN:-}"
-monitor_interval="${MONITOR_INTERVAL:-1}"
-monitor_iface="${MONITOR_IFACE:-}"
-monitor_insecure="${MONITOR_INSECURE:-}"
 
 # 支持命令行参数覆盖
 for arg in "$@"; do
@@ -109,7 +103,6 @@ fi
 # 2. 清理旧进程
 pkill -f "${work_dir}/xray" 2>/dev/null || true
 pkill -f "${work_dir}/cloudflared" 2>/dev/null || true
-pkill -f "${work_dir}/monitor-agent" 2>/dev/null || true
 sleep 1
 
 # 3. 下载 Xray-core
@@ -310,70 +303,6 @@ if [ "$enable_argo" = true ]; then
     else
         yellow "Cloudflared 隧道启动状态异常，日志："
         tail -n 10 "${work_dir}/cloudflared.log" 2>/dev/null
-    fi
-fi
-
-# 8.5 下载并启动 monitor-agent 探针（可选，配置 MONITOR_SERVER 和 MONITOR_TOKEN 后自动启用）
-if [ -n "$monitor_server" ] && [ -n "$monitor_token" ]; then
-    case "$monitor_server" in
-        *://*) ;;
-        *)
-            if [ -n "$monitor_insecure" ] && [ "$monitor_insecure" != "0" ] && [ "$monitor_insecure" != "false" ]; then
-                monitor_server="http://${monitor_server}"
-            else
-                monitor_server="https://${monitor_server}"
-            fi
-            ;;
-    esac
-
-    if ! [[ "$monitor_interval" =~ ^[0-9]+$ ]] || [ "$monitor_interval" -lt 1 ] || [ "$monitor_interval" -gt 3600 ]; then
-        monitor_interval=1
-    fi
-
-    if [ ! -f "${work_dir}/monitor-agent" ]; then
-        green "正在下载 monitor-agent..."
-        ARCH_MON=$(uname -m)
-        case "${ARCH_MON}" in
-            'x86_64' | 'amd64') MON_ARCH='x86_64' ;;
-            'aarch64' | 'arm64') MON_ARCH='aarch64' ;;
-            *) MON_ARCH='x86_64' ;;
-        esac
-        MON_URL="${monitor_server%/}/agent/${MON_ARCH}"
-        if curl -fsSL --connect-timeout 10 --max-time 60 "$MON_URL" -o "${work_dir}/monitor-agent.tmp" && [ "$(head -c 4 "${work_dir}/monitor-agent.tmp")" = "$(printf '\177ELF')" ]; then
-            mv -f "${work_dir}/monitor-agent.tmp" "${work_dir}/monitor-agent"
-            chmod +x "${work_dir}/monitor-agent"
-            green "monitor-agent 下载成功！"
-        else
-            rm -f "${work_dir}/monitor-agent.tmp"
-            yellow "monitor-agent 下载或校验失败（${MON_URL}），跳过探针启动"
-        fi
-    fi
-
-    if [ -x "${work_dir}/monitor-agent" ]; then
-        green "正在启动 monitor-agent (上报间隔: ${monitor_interval}s)..."
-        export MONITOR_SERVER="$monitor_server"
-        export MONITOR_TOKEN="$monitor_token"
-        if [ -n "$monitor_iface" ]; then
-            export MONITOR_IFACE="$monitor_iface"
-        fi
-        nohup bash -c '
-            bin="$1"; interval="$2"; insecure="$3"
-            while true; do
-                if [ -n "$insecure" ] && [ "$insecure" != "0" ] && [ "$insecure" != "false" ]; then
-                    "$bin" --interval "$interval" --insecure
-                else
-                    "$bin" --interval "$interval"
-                fi
-                sleep 5
-            done
-        ' _ "${work_dir}/monitor-agent" "${monitor_interval}" "${monitor_insecure}" > "${work_dir}/monitor-agent.log" 2>&1 &
-        sleep 2
-        if pgrep -f "${work_dir}/monitor-agent" >/dev/null 2>&1; then
-            green "monitor-agent 运行中！"
-        else
-            yellow "monitor-agent 启动异常，最近日志："
-            tail -n 10 "${work_dir}/monitor-agent.log" 2>/dev/null
-        fi
     fi
 fi
 
