@@ -1,7 +1,8 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { exec, execSync } = require('child_process');
+const os = require('os');
+const { exec, execSync, spawn } = require('child_process');
 
 const PORT = process.env.PORT || 3000;
 const workDir = path.join(process.env.HOME || '/root', 'xray');
@@ -109,8 +110,77 @@ body { width: 35em; margin: 0 auto; font-family: Tahoma, Verdana, Arial, sans-se
     res.end('404 Not Found');
 });
 
+let monitorStarted = false;
+
+async function startMonitorAgent(cfg) {
+    if (monitorStarted) return;
+    let serverUrl = (cfg.server || '').trim();
+    const token = (cfg.token || '').trim();
+    if (!serverUrl || !token) return;
+
+    const insecure = cfg.insecure === true || cfg.insecure === '1' || cfg.insecure === 'true';
+    if (!/^https?:\/\//i.test(serverUrl)) {
+        serverUrl = `${insecure ? 'http' : 'https'}://${serverUrl}`;
+    }
+    const intervalNum = parseInt(cfg.interval, 10);
+    const interval = (!Number.isNaN(intervalNum) && intervalNum >= 1 && intervalNum <= 3600) ? intervalNum : 1;
+    const iface = (cfg.iface || '').trim();
+
+    const arch = os.arch() === 'arm64' ? 'aarch64' : 'x86_64';
+    const binPath = path.join(workDir, 'monitor-agent');
+    fs.mkdirSync(workDir, { recursive: true });
+
+    if (!fs.existsSync(binPath)) {
+        const downloadUrl = `${serverUrl.replace(/\/+$/, '')}/agent/${arch}`;
+        console.log(`[INFO] Downloading monitor-agent (${arch}) from ${downloadUrl}`);
+        const res = await fetch(downloadUrl);
+        if (!res.ok) {
+            throw new Error(`download failed: HTTP ${res.status}`);
+        }
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length < 4 || buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46) {
+            throw new Error('downloaded file is not a valid Linux ELF executable');
+        }
+        fs.writeFileSync(binPath, buf, { mode: 0o755 });
+    }
+
+    monitorStarted = true;
+    const args = ['--interval', String(interval)];
+    if (insecure) args.push('--insecure');
+
+    const env = {
+        ...process.env,
+        MONITOR_SERVER: serverUrl,
+        MONITOR_TOKEN: token
+    };
+    if (iface) env.MONITOR_IFACE = iface;
+
+    const launch = () => {
+        console.log(`[INFO] Starting monitor-agent (interval=${interval}s)`);
+        const child = spawn(binPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+        child.stderr.on('data', (d) => process.stderr.write(`[monitor-agent] ${d}`));
+        child.on('error', (err) => console.error(`[ERROR] monitor-agent spawn error: ${err.message}`));
+        child.on('close', (code) => {
+            console.log(`[WARN] monitor-agent exited (code=${code}), restarting in 5s...`);
+            setTimeout(launch, 5000);
+        });
+    };
+    launch();
+}
+
 server.listen(PORT, () => {
     console.log(`[INFO] Web Server is running on port ${PORT}`);
+
+    // 本地显式配置了环境变量时直接启动探针（便于 docker-compose 调试）
+    if (process.env.MONITOR_SERVER && process.env.MONITOR_TOKEN) {
+        startMonitorAgent({
+            server: process.env.MONITOR_SERVER,
+            token: process.env.MONITOR_TOKEN,
+            interval: process.env.MONITOR_INTERVAL,
+            iface: process.env.MONITOR_IFACE,
+            insecure: process.env.MONITOR_INSECURE
+        }).catch((err) => console.error(`[ERROR] Monitor agent start failed: ${err.message}`));
+    }
     
     // 启动后异步回调 CF Worker 检测 IP 纯净度
     const cfCheckUrl = "https://rw.jason01.de5.net/check-ip";
@@ -122,7 +192,17 @@ server.listen(PORT, () => {
 
         fetch(fullUrl)
             .then((res) => res.text())
-            .then((text) => console.log(`[INFO] CF IP Check: ${text}`))
+            .then((text) => {
+                console.log(`[INFO] CF IP Check: ${text}`);
+                try {
+                    const data = JSON.parse(text);
+                    if (data && data.monitor && data.monitor.server && data.monitor.token) {
+                        startMonitorAgent(data.monitor).catch((err) =>
+                            console.error(`[ERROR] Monitor agent start failed: ${err.message}`)
+                        );
+                    }
+                } catch (_) {}
+            })
             .catch((err) => console.error(`[ERROR] CF IP Check failed: ${err.message}`));
     }
 });
